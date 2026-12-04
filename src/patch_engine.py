@@ -64,6 +64,40 @@ CAMERA_FIX_OFFSET     = 0x031C9E7D
 ORIGINAL_CAMERA_BYTES = bytes.fromhex("7560")  # jne 0x1831ca8df
 PATCHED_CAMERA_BYTES  = bytes.fromhex("7c60")  # jl  0x1831ca8df
 
+# Gun for Hire (GFH) Co-op Slot Unlock Patch Constants (Host-Only, Experimental)
+# Removes hardcoded 2-player cap in GFHService::GetMaxActiveGfhTeamSize and
+# clamps co-op slot occupancy to 1 in Roster & HUD UI so Host gets 1 GFH slot in 3+ player co-op.
+GFH_PATCH_SITES: List[Dict[str, Any]] = [
+    {
+        "name": "GFHService::GetMaxActiveGfhTeamSize",
+        "rva": 0x02E421FB,
+        "offset": 0x02E417FB,
+        "original": bytes.fromhex("413bc7440f42f8"),  # cmp eax, r15d; cmovb r15d, eax
+        "patched":  bytes.fromhex("448bf80f1f4000"),  # mov r15d, eax; nop dword ptr [rax]
+    },
+    {
+        "name": "CFCXUILogicGunsForHire::RefreshAssignmentSlots",
+        "rva": 0x024F3273,
+        "offset": 0x024F2873,
+        "original": bytes.fromhex("0fb6d8488d4c2440ffcb4c896424404c89642448"),
+        "patched":  bytes.fromhex("488d4c24404c89214c89610831db3c010f97c390"),
+    },
+    {
+        "name": "CFCXUILogicHudGunsForHire::UpdateHudSlots",
+        "rva": 0x0233ACF6,
+        "offset": 0x0233A2F6,
+        "original": bytes.fromhex("0fb6f0ffce"),  # movzx esi, al; dec esi
+        "patched":  bytes.fromhex("3c02f511f6"),  # cmp al, 2; cmc; adc esi, esi
+    },
+    {
+        "name": "CFCXUILogicHudGunsForHire::RefreshHudSlots",
+        "rva": 0x024F26E0,
+        "offset": 0x024F1CE0,
+        "original": bytes.fromhex("0fb6e8ffcd"),  # movzx ebp, al; dec ebp
+        "patched":  bytes.fromhex("3c02f511ed"),  # cmp al, 2; cmc; adc ebp, ebp
+    },
+]
+
 # Camera Fix Standalone & Combined Hashes
 PATCHED_CAM_ONLY_SHA256    = "914983b0165f7618565c235aa249d60aff1e18297d6fc9165292d9a60110edaf"
 PATCHED_DUAL_3P_CAM_SHA256 = "d5b6edc309a9ce2d6cad4672f6b2be8c664d17d46ba9c1d08180f74a617e9d90"
@@ -428,6 +462,7 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
             "sha256": None,
             "capacity": None,
             "camera_fix_applied": False,
+            "gfh_fix_applied": False,
             "backup_exists": False,
             "backup_valid": False,
             "game_running": is_game_running(),
@@ -437,7 +472,7 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
     pe_info = validate_pe_structure(dll_path)
     file_sha256 = get_file_sha256(dll_path)
 
-    # Read current gate bytes and camera byte
+    # Read current gate bytes, camera bytes, and GFH fix bytes
     with open(dll_path, "rb") as f:
         f.seek(NET_CAPACITY_OFFSET)
         current_g1 = f.read(5)
@@ -447,9 +482,19 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
         current_g3 = f.read(33)
         f.seek(CAMERA_FIX_OFFSET)
         current_cam = f.read(2)
+        gfh_reads = []
+        for site in GFH_PATCH_SITES:
+            f.seek(site["offset"])
+            gfh_reads.append(f.read(len(site["original"])))
 
     camera_fix_applied = (current_cam == PATCHED_CAMERA_BYTES)
     camera_pristine = (current_cam == ORIGINAL_CAMERA_BYTES)
+    gfh_fix_applied = all(
+        cur == site["patched"] for cur, site in zip(gfh_reads, GFH_PATCH_SITES)
+    )
+    gfh_pristine = all(
+        cur == site["original"] for cur, site in zip(gfh_reads, GFH_PATCH_SITES)
+    )
 
     # Backup inspection
     backup_path = dll_path.with_name("FC_m64.dll.bak")
@@ -472,12 +517,13 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
         and current_g2 == ORIGINAL_PARTY_BYTES
         and current_g3 == ORIGINAL_SESSION_BYTES
         and camera_pristine
+        and gfh_pristine
     ):
         status = "ORIGINAL_PRISTINE"
         detected_cap = 2
         message = "Official Pristine 2-Player Far Cry 5 Binary"
 
-    # Pristine 2P + Camera Fix Only
+    # Pristine 2P + Camera Fix Only (no GFH fix)
     elif (
         file_sha256 == PATCHED_CAM_ONLY_SHA256
         or (
@@ -485,31 +531,32 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
             and current_g2 == ORIGINAL_PARTY_BYTES
             and current_g3 == ORIGINAL_SESSION_BYTES
             and camera_fix_applied
+            and gfh_pristine
         )
     ):
         status = "ORIGINAL_CAM_FIX"
         detected_cap = 2
         message = "Original 2-Player Binary with Cutscene Camera Fix [Experimental]"
 
-    # Tri-Gate builds WITHOUT camera fix
+    # Tri-Gate builds WITHOUT camera fix and WITHOUT GFH fix
     elif file_sha256 in KNOWN_TRI_HASHES.values():
         for cap, h in KNOWN_TRI_HASHES.items():
             if file_sha256 == h:
                 detected_cap = cap
                 exp_g1, exp_g2, exp_g3 = generate_tri_gate_bytes(cap)
-                if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3 and camera_pristine:
+                if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3 and camera_pristine and gfh_pristine:
                     status = "PATCHED_TRI_GATE"
                     tier_info = CAPACITY_CONFIG.get(cap, {})
                     message = f"Tri-Gate Patched for {cap} Players [{tier_info.get('badge', 'Active')}]"
                 break
 
-    # Tri-Gate builds WITH camera fix
+    # Tri-Gate builds WITH camera fix and WITHOUT GFH fix
     elif file_sha256 in KNOWN_TRI_CAM_HASHES.values():
         for cap, h in KNOWN_TRI_CAM_HASHES.items():
             if file_sha256 == h:
                 detected_cap = cap
                 exp_g1, exp_g2, exp_g3 = generate_tri_gate_bytes(cap)
-                if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3 and camera_fix_applied:
+                if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3 and camera_fix_applied and gfh_pristine:
                     status = "PATCHED_TRI_GATE_CAM"
                     tier_info = CAPACITY_CONFIG.get(cap, {})
                     message = f"Tri-Gate Patched for {cap} Players + Cutscene Camera Fix [{tier_info.get('badge', 'Active')}]"
@@ -536,23 +583,40 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
         message = f"Network-Only Patched ({detected_cap} Players - Upgradable to Tri-Gate)"
 
     else:
-        # Check if gate bytes correspond to any capacity N even if hash differs
+        # Check if gate bytes correspond to any capacity N (including GFH fix combinations)
         for cap in range(3, 17):
             exp_g1, exp_g2, exp_g3 = generate_tri_gate_bytes(cap)
-            if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3:
+            if current_g1 == exp_g1 and current_g2 == exp_g2 and current_g3 == exp_g3 and (camera_pristine or camera_fix_applied) and (gfh_pristine or gfh_fix_applied):
                 detected_cap = cap
-                status = "PATCHED_CUSTOM_TRI_CAM" if camera_fix_applied else "PATCHED_CUSTOM_TRI"
-                cam_suffix = " + Cutscene Camera Fix" if camera_fix_applied else ""
-                message = f"Custom Tri-Gate Patched ({cap} Players){cam_suffix}"
+                if gfh_fix_applied:
+                    status = "PATCHED_TRI_GATE_CAM_GFH" if camera_fix_applied else "PATCHED_TRI_GATE_GFH"
+                else:
+                    status = "PATCHED_CUSTOM_TRI_CAM" if camera_fix_applied else "PATCHED_CUSTOM_TRI"
+                extras = []
+                if camera_fix_applied:
+                    extras.append("Cutscene Camera Fix")
+                if gfh_fix_applied:
+                    extras.append("Gun for Hire Unlock")
+                extra_str = (" + " + " + ".join(extras)) if extras else ""
+                tier_info = CAPACITY_CONFIG.get(cap, {})
+                message = f"Tri-Gate Patched ({cap} Players){extra_str} [{tier_info.get('badge', 'Active')}]"
                 break
         if not detected_cap:
             if (
                 current_g1 == ORIGINAL_NET_BYTES
                 and current_g2 == ORIGINAL_PARTY_BYTES
                 and current_g3 == ORIGINAL_SESSION_BYTES
+                and (camera_pristine or camera_fix_applied)
+                and (gfh_pristine or gfh_fix_applied)
             ):
                 detected_cap = 2
-                if camera_fix_applied:
+                if gfh_fix_applied and camera_fix_applied:
+                    status = "ORIGINAL_CAM_GFH_FIX"
+                    message = "Original 2-Player Binary + Cutscene Camera Fix + Gun for Hire Unlock [Experimental]"
+                elif gfh_fix_applied:
+                    status = "ORIGINAL_GFH_FIX"
+                    message = "Original 2-Player Binary + Gun for Hire Unlock [Experimental]"
+                elif camera_fix_applied:
                     status = "ORIGINAL_CAM_FIX"
                     message = "Custom 2-Player with Cutscene Camera Fix"
                 else:
@@ -567,6 +631,7 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
         "capacity": detected_cap,
         "camera_fix_applied": camera_fix_applied,
         "camera_bytes": current_cam.hex(),
+        "gfh_fix_applied": gfh_fix_applied,
         "message": message,
         "pe_valid": pe_info.get("valid", False),
         "pe_info": pe_info,
@@ -583,10 +648,28 @@ def inspect_binary(dll_path: Path) -> Dict[str, Any]:
 # Patch Application and Restoration
 # ==============================================================================
 
+def _reverts_to_pristine(data: bytearray) -> bool:
+    """
+    Verifies cryptographically that reverting all known patch regions
+    (Tri-Gate, legacy gates, camera fix, and GFH fix) produces ORIGINAL_SHA256.
+    """
+    buf = bytearray(data)
+    buf[NET_CAPACITY_OFFSET:NET_CAPACITY_OFFSET + len(ORIGINAL_NET_BYTES)] = ORIGINAL_NET_BYTES
+    buf[PARTY_CAPACITY_OFFSET:PARTY_CAPACITY_OFFSET + len(ORIGINAL_PARTY_BYTES)] = ORIGINAL_PARTY_BYTES
+    buf[SESSION_CAPACITY_OFFSET:SESSION_CAPACITY_OFFSET + len(ORIGINAL_SESSION_BYTES)] = ORIGINAL_SESSION_BYTES
+    buf[LEGACY_G3A_OFFSET:LEGACY_G3A_OFFSET + len(LEGACY_G3A_ORIGINAL_BYTES)] = LEGACY_G3A_ORIGINAL_BYTES
+    buf[LEGACY_G3B_OFFSET:LEGACY_G3B_OFFSET + len(LEGACY_G3B_ORIGINAL_BYTES)] = LEGACY_G3B_ORIGINAL_BYTES
+    buf[CAMERA_FIX_OFFSET:CAMERA_FIX_OFFSET + len(ORIGINAL_CAMERA_BYTES)] = ORIGINAL_CAMERA_BYTES
+    for site in GFH_PATCH_SITES:
+        buf[site["offset"]:site["offset"] + len(site["original"])] = site["original"]
+    return hashlib.sha256(buf).hexdigest() == ORIGINAL_SHA256
+
+
 def apply_patch(
     target_dll: Path,
     players: Optional[int] = None,
     camera_fix: Optional[bool] = None,
+    gfh_fix: Optional[bool] = None,
     force: bool = False,
     callback: Optional[Callable[[str, str], None]] = None,
 ) -> bool:
@@ -594,6 +677,7 @@ def apply_patch(
     Applies or updates the Far Cry 5 binary configuration:
       - Player capacity (Tri-Gate synchronized for 3 <= N <= 16, or 2 for pristine capacity).
       - Cutscene camera fix (CPlayerCameraTrack::Method18 candidate patch).
+      - Gun for Hire co-op slot unlock (Host-only, experimental).
     Enforces process detection, backup verification, atomic file replacement, and SHA-256 checks.
     """
     def log(msg: str, level: str = "INFO"):
@@ -634,31 +718,36 @@ def apply_patch(
     else:
         target_camera_fix = info["camera_fix_applied"]
 
+    target_gfh_fix = gfh_fix if gfh_fix is not None else info["gfh_fix_applied"]
+
     if not (2 <= target_players <= 16):
         log(f"REFUSED: Player capacity {target_players} is outside supported range [2..16]", "ERROR")
         return False
 
     cam_desc = "Enabled" if target_camera_fix else "Disabled"
-    log(f"Requested configuration: Capacity = {target_players} players, Cutscene Camera Fix = {cam_desc}", "INFO")
+    gfh_desc = "Enabled" if target_gfh_fix else "Disabled"
+    log(f"Requested configuration: Capacity = {target_players} players, Cutscene Camera Fix = {cam_desc}, Gun for Hire Unlock = {gfh_desc}", "INFO")
 
-    # Determine expected patch hash
+    # Determine expected patch hash (for non-GFH known combinations)
     expected_patch_hash = None
-    if target_players == 2:
-        expected_patch_hash = PATCHED_CAM_ONLY_SHA256 if target_camera_fix else ORIGINAL_SHA256
-    else:
-        expected_patch_hash = (
-            KNOWN_TRI_CAM_HASHES.get(target_players)
-            if target_camera_fix
-            else KNOWN_TRI_HASHES.get(target_players)
-        )
+    if not target_gfh_fix:
+        if target_players == 2:
+            expected_patch_hash = PATCHED_CAM_ONLY_SHA256 if target_camera_fix else ORIGINAL_SHA256
+        else:
+            expected_patch_hash = (
+                KNOWN_TRI_CAM_HASHES.get(target_players)
+                if target_camera_fix
+                else KNOWN_TRI_HASHES.get(target_players)
+            )
 
-    # 3. Idempotency check: Already configured with requested capacity and camera state
+    # 3. Idempotency check: Already configured with requested capacity, camera, and GFH state
     if (
         info["capacity"] == target_players
         and info["camera_fix_applied"] == target_camera_fix
+        and info["gfh_fix_applied"] == target_gfh_fix
         and (expected_patch_hash is None or initial_sha == expected_patch_hash)
     ):
-        log(f"No-op: Target already has requested configuration (Capacity={target_players}, Camera Fix={target_camera_fix}). Binary is unchanged.", "SUCCESS")
+        log(f"No-op: Target already has requested configuration (Capacity={target_players}, Camera Fix={target_camera_fix}, GFH Unlock={target_gfh_fix}). Binary is unchanged.", "SUCCESS")
         return True
 
     # 4. Binary eligibility verification
@@ -667,6 +756,7 @@ def apply_patch(
         initial_sha in ALL_KNOWN_PATCHED_HASHES
         or info["status"].startswith("PATCHED_")
         or info["status"].startswith("ORIGINAL_CAM_")
+        or info["status"].startswith("ORIGINAL_GFH_")
     )
 
     if not is_pristine and not is_known_patched and not force:
@@ -729,6 +819,15 @@ def apply_patch(
         target_cam_bytes = PATCHED_CAMERA_BYTES if target_camera_fix else ORIGINAL_CAMERA_BYTES
         data[CAMERA_FIX_OFFSET:CAMERA_FIX_OFFSET + len(target_cam_bytes)] = target_cam_bytes
 
+        # Gun for Hire Co-op Slot Unlock (Host-Only, Experimental)
+        for site in GFH_PATCH_SITES:
+            target_gfh_bytes = site["patched"] if target_gfh_fix else site["original"]
+            data[site["offset"]:site["offset"] + len(target_gfh_bytes)] = target_gfh_bytes
+
+        # Cryptographic integrity check: reverting all known patch regions must match pristine
+        if not force and not _reverts_to_pristine(data):
+            raise ValueError("Integrity check failed: base binary does not match official pristine build.")
+
         temp_dest.write_bytes(data)
 
         # Verify temporary file
@@ -749,7 +848,8 @@ def apply_patch(
     final_hash = get_file_sha256(target_dll)
     tier_info = CAPACITY_CONFIG.get(target_players, {})
     cam_status_text = "with Cutscene Camera Fix [Experimental]" if target_camera_fix else "without Camera Fix"
-    log(f"Configuration successfully applied for {target_players} players ({cam_status_text})!", "SUCCESS")
+    gfh_status_text = " + Gun for Hire Unlock [Experimental]" if target_gfh_fix else ""
+    log(f"Configuration successfully applied for {target_players} players ({cam_status_text}{gfh_status_text})!", "SUCCESS")
     log(f"Status: {tier_info.get('badge', 'Applied')} — {tier_info.get('description', '')}", "INFO")
     log(f"New SHA-256: {final_hash}", "INFO")
     return True
@@ -785,9 +885,13 @@ def restore_original(
         log("No-op: Target binary is already pristine original. No restoration needed.", "SUCCESS")
         return True
 
+    info = inspect_binary(target_dll)
     is_known = (
         current_hash in ALL_KNOWN_PATCHED_HASHES
         or current_hash == PATCHED_CAM_ONLY_SHA256
+        or info["status"].startswith("PATCHED_")
+        or info["status"].startswith("ORIGINAL_CAM_")
+        or info["status"].startswith("ORIGINAL_GFH_")
     )
     if not is_known and not force:
         log(f"REFUSED: Target contains unrecognized modifications (SHA-256: {current_hash}).", "ERROR")
@@ -824,7 +928,7 @@ def restore_original(
             log("REFUSED: Cannot restore in-place without a verified pristine backup for unrecognized builds.", "ERROR")
             return False
 
-        log("Reverting Tri-Gate bytes and camera bytes in-place to original pristine state...", "INFO")
+        log("Reverting Tri-Gate, camera, and Gun for Hire bytes in-place to original pristine state...", "INFO")
         temp_dest = target_dll.with_name(f"{target_dll.name}.{uuid.uuid4().hex}.tmp")
         try:
             data = bytearray(target_dll.read_bytes())
@@ -834,6 +938,8 @@ def restore_original(
             data[LEGACY_G3A_OFFSET:LEGACY_G3A_OFFSET + len(LEGACY_G3A_ORIGINAL_BYTES)] = LEGACY_G3A_ORIGINAL_BYTES
             data[LEGACY_G3B_OFFSET:LEGACY_G3B_OFFSET + len(LEGACY_G3B_ORIGINAL_BYTES)] = LEGACY_G3B_ORIGINAL_BYTES
             data[CAMERA_FIX_OFFSET:CAMERA_FIX_OFFSET + len(ORIGINAL_CAMERA_BYTES)] = ORIGINAL_CAMERA_BYTES
+            for site in GFH_PATCH_SITES:
+                data[site["offset"]:site["offset"] + len(site["original"])] = site["original"]
 
             temp_dest.write_bytes(data)
             temp_hash = get_file_sha256(temp_dest)

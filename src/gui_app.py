@@ -20,14 +20,14 @@ from tkinter import ttk, messagebox, filedialog
 import patch_engine as pe
 
 APP_TITLE = "Far Cry 5 — Campaign Co-op Patcher"
-APP_VERSION = "v1.1.0"
+APP_VERSION = "v1.2.0"
 
 class CoOpPatcherGUI:
     def __init__(self, root: tk.Tk):
         self.root = root
         self.root.title(f"{APP_TITLE} {APP_VERSION}")
-        self.root.minsize(660, 520)
-        self.root.geometry("680x540")
+        self.root.minsize(680, 580)
+        self.root.geometry("700x600")
 
         # Application state
         self.current_dll_path: Optional[Path] = None
@@ -198,7 +198,31 @@ class CoOpPatcherGUI:
             foreground="#856404",
             font=("Segoe UI", 8),
         )
-        self.cam_sub_lbl.pack(anchor=tk.W, padx=(22, 0), pady=(0, 2))
+        self.cam_sub_lbl.pack(anchor=tk.W, padx=(22, 0), pady=(0, 6))
+
+        # Separator
+        ttk.Separator(config_group, orient=tk.HORIZONTAL).pack(fill=tk.X, pady=(2, 6))
+
+        # Option 3: Unlock Gun for Hire in 3+ Co-op (Host Only)
+        opt3_frame = ttk.Frame(config_group)
+        opt3_frame.pack(fill=tk.X, pady=(2, 2))
+
+        self.gfh_var = tk.BooleanVar(value=False)
+        self.chk_gfh = ttk.Checkbutton(
+            opt3_frame,
+            text="Unlock Gun for Hire in 3+ Co-op (Host Only — Experimental)",
+            variable=self.gfh_var,
+            command=self._on_gfh_toggled,
+        )
+        self.chk_gfh.pack(side=tk.LEFT)
+
+        self.gfh_sub_lbl = ttk.Label(
+            config_group,
+            text="Allows the Host to assign & command 1 Gun for Hire even with 3+ human players active. Experimental: Not yet runtime-tested.",
+            foreground="#856404",
+            font=("Segoe UI", 8),
+        )
+        self.gfh_sub_lbl.pack(anchor=tk.W, padx=(22, 0), pady=(0, 2))
 
         # 5. Action Buttons Frame
         action_row = ttk.Frame(main_frame)
@@ -287,6 +311,7 @@ class CoOpPatcherGUI:
         self.btn_browse.configure(state=state)
         self.chk_expand.configure(state=state)
         self.chk_camera.configure(state=state)
+        self.chk_gfh.configure(state=state)
         if not busy and not self.expand_var.get():
             self.cap_combo.configure(state="disabled")
         else:
@@ -358,14 +383,25 @@ class CoOpPatcherGUI:
             self._log("Notice: Cutscene Camera Fix disabled. Additional players (Players 3 & 4) will experience disrupted cutscene cameras unless patched locally.", "WARNING")
         self._update_apply_button_text()
 
+    def _on_gfh_toggled(self):
+        checked = self.gfh_var.get()
+        state_str = "Enabled" if checked else "Disabled"
+        self._log(f"Gun for Hire co-op unlock option set to: {state_str}", "INFO")
+        self._update_apply_button_text()
+
     def _update_apply_button_text(self):
         expand = self.expand_var.get()
         cam = self.camera_var.get()
+        gfh = self.gfh_var.get()
         if expand:
             cap = self.get_selected_capacity()
             self.btn_patch.configure(text=f"✔  Apply Co-op Patch ({cap} Players)")
+        elif cam and gfh:
+            self.btn_patch.configure(text="✔  Apply Camera + GFH Fix")
         elif cam:
             self.btn_patch.configure(text="✔  Apply Camera Fix Only")
+        elif gfh:
+            self.btn_patch.configure(text="✔  Apply GFH Unlock Only")
         else:
             self.btn_patch.configure(text="✔  Apply Changes")
 
@@ -414,7 +450,8 @@ class CoOpPatcherGUI:
         info = pe.inspect_binary(self.current_dll_path)
         self.current_info = info
         cam_info = "Applied" if info.get("camera_fix_applied") else "Not Applied"
-        self._log(f"Status: {info['status']} | Capacity: {info.get('capacity')}P | Camera Fix: {cam_info} | SHA-256: {info['sha256']}", "INFO")
+        gfh_info = "Applied" if info.get("gfh_fix_applied") else "Not Applied"
+        self._log(f"Status: {info['status']} | Capacity: {info.get('capacity')}P | Camera Fix: {cam_info} | GFH Unlock: {gfh_info} | SHA-256: {info['sha256']}", "INFO")
 
     def _refresh_ui_status(self):
         info = self.current_info
@@ -426,39 +463,47 @@ class CoOpPatcherGUI:
         msg = info.get("message", "")
         cap = info.get("capacity")
         cam_applied = info.get("camera_fix_applied", False)
+        gfh_applied = info.get("gfh_fix_applied", False)
 
         # Synchronize UI checkboxes with detected binary status
-        if status == "ORIGINAL_CAM_FIX":
+        if status in ("ORIGINAL_CAM_FIX", "ORIGINAL_GFH_FIX", "ORIGINAL_CAM_GFH_FIX"):
             self.expand_var.set(False)
-            self.camera_var.set(True)
+            self.camera_var.set(cam_applied)
+            self.gfh_var.set(gfh_applied)
             self._on_expand_toggled()
         elif status.startswith("PATCHED_TRI_GATE"):
             self.expand_var.set(True)
             self.camera_var.set(cam_applied)
+            self.gfh_var.set(gfh_applied)
             self._on_expand_toggled()
             if cap in range(3, 17):
                 for opt in self.cap_options:
                     if opt.startswith(f"{cap} Players"):
                         self.cap_var.set(opt)
                         break
+            self._update_apply_button_text()
         elif status == "ORIGINAL_PRISTINE":
-            # Default for pristine binary: expand enabled (3P), camera enabled
+            # Default for pristine binary: expand enabled (3P), camera enabled, GFH unchecked
             if not self.user_manually_toggled_camera:
                 self.camera_var.set(True)
             self._update_apply_button_text()
 
         # Format Status Badge
+        extras = []
+        if cam_applied:
+            extras.append("Camera Fix")
+        if gfh_applied:
+            extras.append("GFH Unlock")
+        extra_tag = (" + " + " + ".join(extras)) if extras else ""
+
         if status == "ORIGINAL_PRISTINE":
             self.status_badge_lbl.configure(text="Original Game (2 Players)", foreground="#0d6efd")
-        elif status == "ORIGINAL_CAM_FIX":
-            self.status_badge_lbl.configure(text="Original 2P + Camera Fix", foreground="#198754")
-        elif status == "PATCHED_TRI_GATE":
-            self.status_badge_lbl.configure(text=f"Patched: {cap} Players (No Camera Fix)", foreground="#198754" if cap == 3 else "#fd7e14")
-        elif status == "PATCHED_TRI_GATE_CAM":
-            self.status_badge_lbl.configure(text=f"Patched: {cap} Players + Camera Fix", foreground="#198754" if cap == 3 else "#fd7e14")
+        elif status in ("ORIGINAL_CAM_FIX", "ORIGINAL_GFH_FIX", "ORIGINAL_CAM_GFH_FIX"):
+            self.status_badge_lbl.configure(text=f"Original 2P{extra_tag}", foreground="#198754")
+        elif status.startswith("PATCHED_TRI_GATE"):
+            self.status_badge_lbl.configure(text=f"Patched: {cap} Players{extra_tag}", foreground="#198754" if cap == 3 else "#fd7e14")
         elif status.startswith("PATCHED_"):
-            cam_tag = " + CAM" if cam_applied else ""
-            self.status_badge_lbl.configure(text=f"{status} ({cap}P){cam_tag}", foreground="#ffc107")
+            self.status_badge_lbl.configure(text=f"{status} ({cap}P){extra_tag}", foreground="#ffc107")
         else:
             self.status_badge_lbl.configure(text="UNKNOWN / MODIFIED", foreground="#dc3545")
 
@@ -524,13 +569,14 @@ class CoOpPatcherGUI:
 
         expand = self.expand_var.get()
         cam_fix = self.camera_var.get()
+        gfh_fix = self.gfh_var.get()
         cap = self.get_selected_capacity()
 
-        if not expand and not cam_fix:
+        if not expand and not cam_fix and not gfh_fix:
             messagebox.showinfo(
                 "No Changes Selected",
-                "Both 'Expand Campaign Co-op' and 'Fix Cutscene Cameras' are unchecked.\n\n"
-                "If you want to restore the game to original unmodified state, please click 'Restore Original Game'.",
+                "All patch options are unchecked.\n\n"
+                "If you want to restore the game to its original unmodified state, please click 'Restore Original Game'.",
             )
             return
 
@@ -564,10 +610,11 @@ class CoOpPatcherGUI:
                 self.current_dll_path,
                 players=cap,
                 camera_fix=cam_fix,
+                gfh_fix=gfh_fix,
                 callback=self._log,
             )
             if ok:
-                if cap == 2 and cam_fix:
+                if cap == 2 and cam_fix and not gfh_fix:
                     self._log("Guest Configuration Complete: Cutscene Camera Fix applied, original lobby preserved.", "SUCCESS")
                     self.root.after(0, lambda: messagebox.showinfo(
                         "Camera Patch Successful",
@@ -578,11 +625,16 @@ class CoOpPatcherGUI:
                         "Launch Far Cry 5 to play.",
                     ))
                 else:
-                    cam_msg = "with Cutscene Camera Fix" if cam_fix else "without Camera Fix"
+                    features = []
+                    if cam_fix:
+                        features.append("Cutscene Camera Fix")
+                    if gfh_fix:
+                        features.append("Gun for Hire Unlock")
+                    feat_msg = ("with " + " + ".join(features)) if features else "no extra fixes"
                     self._log("Configuration complete! Start Far Cry 5 and enjoy co-op.", "SUCCESS")
                     self.root.after(0, lambda: messagebox.showinfo(
                         "Patch Successful",
-                        f"Configuration successfully applied for {cap} players ({cam_msg})!\n\n"
+                        f"Configuration successfully applied for {cap} players ({feat_msg})!\n\n"
                         f"A verified backup of your pristine game binary is preserved.\n"
                         f"Launch Far Cry 5 to play.",
                     ))

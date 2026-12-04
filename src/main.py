@@ -42,6 +42,8 @@ Examples:
     parser.add_argument("--camera-only", action="store_true", help="Apply ONLY the cutscene camera fix (preserves original 2-player lobby; ideal for guest players)")
     parser.add_argument("--camera-fix", dest="camera_fix", action="store_true", default=None, help="Apply cinematic cutscene camera fix (for Host and Guests)")
     parser.add_argument("--no-camera-fix", dest="camera_fix", action="store_false", help="Disable cinematic cutscene camera fix")
+    parser.add_argument("--gfh-fix", dest="gfh_fix", action="store_true", default=None, help="Unlock 1 Gun for Hire slot in 3+ player co-op (Host only, experimental)")
+    parser.add_argument("--no-gfh-fix", dest="gfh_fix", action="store_false", help="Disable Gun for Hire co-op slot unlock")
     parser.add_argument("--restore", action="store_true", help="Restore binary to pristine original 2-player state")
     parser.add_argument("--force", action="store_true", help="Overwrite unrecognized modifications during restore or patch")
     parser.add_argument("--binary", type=Path, help="Explicit path to FC_m64.dll (auto-detects if omitted)")
@@ -66,7 +68,9 @@ Examples:
         print(f"SHA-256:      {info['sha256']}")
         print(f"Capacity:     {info['capacity']} players")
         cam_text = "Applied" if info.get('camera_fix_applied') else "Not Applied"
+        gfh_text = "Applied" if info.get('gfh_fix_applied') else "Not Applied"
         print(f"Camera Fix:   {cam_text}")
+        print(f"GFH Unlock:   {gfh_text}")
         print(f"Game Running: {info['game_running']}")
         print(f"Backup Valid: {info['backup_valid']}")
         return
@@ -78,11 +82,12 @@ Examples:
             target_dll,
             players=2,
             camera_fix=True,
+            gfh_fix=False,
             force=args.force,
         )
         sys.exit(0 if ok else 1)
 
-    if args.patch is not None or args.camera_fix is not None:
+    if args.patch is not None or args.camera_fix is not None or args.gfh_fix is not None:
         if args.camera_fix is False:
             print("\n[WARNING] Cutscene Camera Fix is DISABLED.")
             print("• Extra players (Players 3 and 4) will experience disrupted cutscenes (audio plays, but camera remains in 1st-person).")
@@ -91,6 +96,7 @@ Examples:
             target_dll,
             players=args.patch,
             camera_fix=args.camera_fix,
+            gfh_fix=args.gfh_fix,
             force=args.force,
         )
         sys.exit(0 if ok else 1)
